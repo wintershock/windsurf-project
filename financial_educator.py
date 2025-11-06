@@ -10,17 +10,19 @@ import json
 import sys
 import os
 import argparse
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 # 导入百炼客户端
 from modules import BailianClient
 # 导入输入处理器
 from input_processor import InputProcessor
+# 导入错误处理器
+from error_handler import ErrorHandler
 
 # 全局配置
 PROMPT_TEMPLATE_PATH = "prompt_template.txt"
 FINANCIAL_CONCEPTS_PATH = "financial_concepts.json"
-DEFAULT_TEST_FILE = "test_prediction.json"
+DEFAULT_TEST_FILE = "err_test_03_both_down.json"
 
 # 使用环境变量或默认值获取API密钥
 API_KEY = os.environ.get("BAILIAN_API_KEY", "sk-00c0fc19147d468cbb23f1c5ed46f0fb")
@@ -63,12 +65,23 @@ def load_prediction_data(file_path: str) -> Dict[str, Any]:
     Returns:
         Dict: 预测数据
     """
-    try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception as e:
-        print(f"加载预测数据失败: {e}")
+    # 验证JSON文件格式
+    is_valid_json, data, json_error = ErrorHandler.validate_json_file(file_path)
+    if not is_valid_json:
+        print(json_error)
         sys.exit(1)
+    
+    # 验证数据结构
+    is_valid_structure, structure_message = ErrorHandler.validate_prediction_data_structure(data)
+    if not is_valid_structure:
+        print(structure_message)
+        sys.exit(1)
+    
+    # 显示警告（如果有）
+    if structure_message:
+        print(f"\n\u8b66告: {structure_message}")
+    
+    return data
 
 def format_prediction_for_prompt(prediction_data: Dict[str, Any]) -> str:
     """
@@ -83,7 +96,8 @@ def format_prediction_for_prompt(prediction_data: Dict[str, Any]) -> str:
     return json.dumps(prediction_data, ensure_ascii=False, indent=2)
 
 def generate_financial_education(client: BailianClient, prediction_data: Dict[str, Any], 
-                               prompt_template: str, concepts_data: Dict[str, Any]) -> str:
+                               prompt_template: str, concepts_data: Dict[str, Any],
+                               max_retries: int = 2) -> str:
     """
     生成金融教育内容
     
@@ -92,34 +106,114 @@ def generate_financial_education(client: BailianClient, prediction_data: Dict[st
         prediction_data: 预测数据
         prompt_template: 提示词模板
         concepts_data: 金融概念数据
+        max_retries: 最大重试次数
         
     Returns:
         str: 生成的金融教育内容
     """
     # 初始化输入处理器
-    processor = InputProcessor(FINANCIAL_CONCEPTS_PATH)
+    try:
+        processor = InputProcessor(FINANCIAL_CONCEPTS_PATH)
+        
+        # 处理输入数据
+        processed_data = processor.process_input(prediction_data)
+        
+        # 获取需要解释的金融概念
+        concepts_to_explain = processor.get_concepts_to_explain(processed_data)
+        concept_info = "\n\n优先解释的金融概念\uff1a\n"
+        for concept in concepts_to_explain:
+            concept_info += f"- {concept['name']}\n"
+        
+        # 增加免责声明和提示词安全限制
+        safety_instructions = "\n\n重要提示\uff1a\n1. 请仅关注金融教育内容\uff0c不要讨论其他话题\n2. 不要提供具体的投资建议\uff08如购买或出售特定股票\u3001仓位分配等\uff09\n3. 内容仅供教育参考\uff0c不构成投资建议"
+        
+        # 构建完整的提示词
+        full_prompt = f"{prompt_template}{safety_instructions}\n\n以下是股票预测数据:\n{format_prediction_for_prompt(processed_data)}{concept_info}\n\n请根据上述数据生成金融教育内容。"
+        
+        # 实现API调用重试机制
+        retry_count = 0
+        last_error = None
+        
+        while retry_count <= max_retries:
+            try:
+                # 调用百炼 API
+                result = client.call_qwen_plus(full_prompt)
+                
+                if result["success"]:
+                    print(f"生成成功！消耗tokens: {result['total_tokens']}, 响应时间: {result['response_time']:.2f}秒")
+                    
+                    # 过滤可能的投资建议
+                    content = filter_investment_advice(result["content"])
+                    
+                    # 添加免责声明
+                    disclaimer = "\n\n---\n\n**免责声明**: 本内容仅供教育目的，不构成投资建议。投资决策应基于个人研究和专业建议。"
+                    
+                    return content + disclaimer
+                else:
+                    last_error = result["error"]
+                    print(f"尝试 {retry_count + 1}/{max_retries + 1} 失败: {last_error}")
+                    retry_count += 1
+                    # 在重试前等待一个递增的时间
+                    if retry_count <= max_retries:
+                        wait_time = 2 ** retry_count  # 指数退避策略: 2, 4, 8秒...
+                        print(f"将在 {wait_time} 秒后重试...")
+                        import time
+                        time.sleep(wait_time)
+            except Exception as e:
+                last_error = str(e)
+                print(f"尝试 {retry_count + 1}/{max_retries + 1} 出现异常: {last_error}")
+                retry_count += 1
+                if retry_count <= max_retries:
+                    wait_time = 2 ** retry_count
+                    print(f"将在 {wait_time} 秒后重试...")
+                    import time
+                    time.sleep(wait_time)
+        
+        # 所有重试失败后的错误处理
+        print(f"\n错误: 生成内容失败。所有重试都未成功。\n最后错误: {last_error}")
+        
+        # 返回一个错误信息页面
+        return f"""对不起，生成金融教育内容时出现错误。
+
+请尝试以下操作：
+- 检查您的网络连接
+- 确认API密钥有效
+- 稍后再尝试运行程序
+
+技术错误信息：{last_error}"""
+        
+    except Exception as e:
+        print(f"\n处理错误: {str(e)}")
+        return f"生成内容时发生内部错误: {str(e)}"
+
+def filter_investment_advice(content: str) -> str:
+    """
+    过滤可能的投资建议
     
-    # 处理输入数据
-    processed_data = processor.process_input(prediction_data)
+    Args:
+        content: 生成的内容
+        
+    Returns:
+        str: 过滤后的内容
+    """
+    # 这里实现一个简单的过滤器，对于复杂情况可以使用正则表达式或NLP工具
     
-    # 获取需要解释的金融概念
-    concepts_to_explain = processor.get_concepts_to_explain(processed_data)
-    concept_info = "\n\n优先解释的金融概念\uff1a\n"
-    for concept in concepts_to_explain:
-        concept_info += f"- {concept['name']}\n"
+    # 可能标志直接投资建议的短语
+    problematic_patterns = [
+        "建议你现在购买", "建议你现在出售", "应该立即购入", "应该马上卖出",
+        "现在是买入的好时机", "现在是卖出的好时机", "建议你持有", "建议你清仓",
+        "你应该买入", "你应该卖出", "推荐购买", "推荐出售",
+        "仓位应该", "仓位建议", "分配仓位", "应该配置"
+    ]
     
-    # 构建完整的提示词
-    full_prompt = f"{prompt_template}\n\n以下是股票预测数据:\n{format_prediction_for_prompt(processed_data)}{concept_info}\n\n请根据上述数据生成金融教育内容。"
+    filtered_content = content
+    for pattern in problematic_patterns:
+        # 用更中性的表述替换可能的投资建议
+        if pattern in filtered_content:
+            replacement = "投资者可以考虑自己的风险承受能力和投资目标"
+            filtered_content = filtered_content.replace(pattern, replacement)
     
-    # 调用百炼API
-    result = client.call_qwen_plus(full_prompt)
-    
-    if result["success"]:
-        print(f"生成成功！消耗tokens: {result['total_tokens']}, 响应时间: {result['response_time']:.2f}秒")
-        return result["content"]
-    else:
-        print(f"生成失败: {result['error']}")
-        return ""
+    return filtered_content
 
 def main():
     """主函数"""

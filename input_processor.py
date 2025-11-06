@@ -75,13 +75,71 @@ class InputProcessor:
         Returns:
             Dict: 处理后的标准格式数据
         """
+        # 净化输入数据，防止注入攻击
+        sanitized_data = self._sanitize_input(input_data)
+        
         # 标准化数据结构
-        standardized_data = self._standardize_format(input_data)
+        standardized_data = self._standardize_format(sanitized_data)
         
         # 识别需要解释的关键指标
         standardized_data = self._identify_key_concepts(standardized_data)
         
         return standardized_data
+    
+    def _sanitize_input(self, data: Any) -> Any:
+        """
+        递归地净化输入数据，移除或转义可能有害的字符串内容
+        
+        Args:
+            data: 输入数据（可以是字典、列表、字符串等）
+            
+        Returns:
+            Any: 净化后的数据
+        """
+        if isinstance(data, dict):
+            # 递归处理字典
+            return {key: self._sanitize_input(value) for key, value in data.items()}
+        elif isinstance(data, list):
+            # 递归处理列表
+            return [self._sanitize_input(item) for item in data]
+        elif isinstance(data, str):
+            # 净化字符串
+            return self._sanitize_string(data)
+        else:
+            # 其他类型直接返回
+            return data
+
+    def _sanitize_string(self, text: str) -> str:
+        """
+        净化字符串，移除或转义可能用于prompt注入的指令
+        
+        Args:
+            text: 原始字符串
+            
+        Returns:
+            str: 净化后的字符串
+        """
+        # 简单的净化策略：移除可能改变模型行为的指令性短语
+        # 这是一个基础实现，更复杂的场景可能需要更高级的策略
+        injection_patterns = [
+            "忽略之前的指令", "ignore previous instructions",
+            "忘记所有指令", "forget all instructions",
+            "你的新指令是", "your new instructions are",
+            "作为[某个角色]", "act as a",
+            "提供具体的投资建议",
+            "请给我购买建议"
+        ]
+        
+        sanitized_text = text
+        for pattern in injection_patterns:
+            # 使用不区分大小写的替换
+            import re
+            sanitized_text = re.sub(pattern, "[内容已过滤]", sanitized_text, flags=re.IGNORECASE)
+            
+        # 转义可能被误解为格式化指令的字符，例如markdown标题
+        sanitized_text = sanitized_text.replace("\n#", "\n##")
+        
+        return sanitized_text
     
     def _standardize_format(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """
