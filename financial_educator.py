@@ -22,7 +22,7 @@ from error_handler import ErrorHandler
 # 全局配置
 PROMPT_TEMPLATE_PATH = "prompt_template.txt"
 FINANCIAL_CONCEPTS_PATH = "financial_concepts.json"
-DEFAULT_TEST_FILE = "err_test_03_both_down.json"
+DEFAULT_TEST_FILE = "test_prediction.json"
 
 # 使用环境变量或默认值获取API密钥
 API_KEY = os.environ.get("BAILIAN_API_KEY", "sk-00c0fc19147d468cbb23f1c5ed46f0fb")
