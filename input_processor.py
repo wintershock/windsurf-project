@@ -275,6 +275,39 @@ class InputProcessor:
                         "name": indicator.upper(),
                         "value": str(data[indicator])
                     })
+
+        # 方式4: 处理来自 model_prediction 和 supporting_facts 的特定字段
+        # 处理 supporting_facts
+        if "supporting_facts" in data and isinstance(data["supporting_facts"], list):
+            for fact_string in data["supporting_facts"]:
+                if isinstance(fact_string, str):
+                    # 尝试从字符串中解析出指标名称
+                    parts = fact_string.replace(':', ' ').replace('>', ' ').replace('<', ' ').split()
+                    factor_name = parts[0]  # 默认使用第一个词作为名称
+                    for part in parts:
+                        # 如果找到一个已知的概念或别名，则用它作为名称
+                        if part.lower() in self.concept_names:
+                            factor_name = self.concept_names[part.lower()]['name']
+                            break
+                    factors.append({"name": factor_name, "value": fact_string})
+
+        # 使用映射处理 model_prediction 内部字段和其他顶层字段
+        field_mappings = {
+            ("model_prediction", "direction"): "模型预测方向",
+            ("model_prediction", "confidence"): "模型预测置信度",
+            ("model_prediction", "reason"): "模型预测原因",
+            ("explanation_short",): "简短解释",
+            ("teaching_note",): "教学笔记"
+        }
+
+        for key_path, target_name in field_mappings.items():
+            value = data
+            try:
+                for key in key_path:
+                    value = value[key]
+                factors.append({"name": target_name, "value": str(value)})
+            except (KeyError, TypeError):
+                continue
         
         return factors
     

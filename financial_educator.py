@@ -18,11 +18,13 @@ from modules import BailianClient
 from input_processor import InputProcessor
 # 导入错误处理器
 from error_handler import ErrorHandler
+# 导入事实验证器
+from factcheck import FinancialFactChecker
 
 # 全局配置
 PROMPT_TEMPLATE_PATH = "prompt_template.txt"
 FINANCIAL_CONCEPTS_PATH = "financial_concepts.json"
-DEFAULT_TEST_FILE = "test_prediction.json"
+DEFAULT_TEST_FILE = "inputnew.json"
 
 # 使用环境变量或默认值获取API密钥
 API_KEY = os.environ.get("BAILIAN_API_KEY", "sk-00c0fc19147d468cbb23f1c5ed46f0fb")
@@ -97,7 +99,7 @@ def format_prediction_for_prompt(prediction_data: Dict[str, Any]) -> str:
 
 def generate_financial_education(client: BailianClient, prediction_data: Dict[str, Any], 
                                prompt_template: str, concepts_data: Dict[str, Any],
-                               max_retries: int = 2) -> str:
+                               max_retries: int = 2, use_factcheck: bool = True) -> str:
     """
     生成金融教育内容
     
@@ -107,6 +109,7 @@ def generate_financial_education(client: BailianClient, prediction_data: Dict[st
         prompt_template: 提示词模板
         concepts_data: 金融概念数据
         max_retries: 最大重试次数
+        use_factcheck: 是否使用事实验证功能
         
     Returns:
         str: 生成的金融教育内容
@@ -117,6 +120,27 @@ def generate_financial_education(client: BailianClient, prediction_data: Dict[st
         
         # 处理输入数据
         processed_data = processor.process_input(prediction_data)
+        
+        # 初始化并使用事实验证器（如果启用）
+        factcheck_results = None
+        if use_factcheck and os.path.exists("Financial_knowledge.jsonl"):
+            try:
+                fact_checker = FinancialFactChecker("Financial_knowledge.jsonl")
+                # 验证supporting_facts中的事实
+                if "supporting_facts" in prediction_data and isinstance(prediction_data["supporting_facts"], list):
+                    factcheck_results = fact_checker.verify_facts(prediction_data["supporting_facts"])
+                    print(f"完成了 {len(factcheck_results)} 条事实的验证")
+                    
+                # 获取与预测相关的金融知识
+                relevant_knowledge = fact_checker.get_relevant_knowledge(processed_data)
+                if relevant_knowledge:
+                    print(f"找到 {len(relevant_knowledge)} 条相关金融知识")
+                    
+                    # 将相关金融知识添加到处理后的数据中
+                    processed_data["relevant_knowledge"] = relevant_knowledge
+            except Exception as e:
+                print(f"事实验证过程中出现异常: {e}")
+                # 即使事实验证失败，也继续生成内容
         
         # 获取需要解释的金融概念
         concepts_to_explain = processor.get_concepts_to_explain(processed_data)
@@ -225,19 +249,23 @@ def main():
                         help='输出文件路径 (默认: 输出到控制台)')
     parser.add_argument('-s', '--show-processed', action='store_true',
                         help='显示处理后的数据结构')
+    parser.add_argument('--factcheck', action='store_true', 
+                        help='启用事实验证功能')
+    parser.add_argument('--no-factcheck', action='store_true',
+                        help='禁用事实验证功能')
     args = parser.parse_args()
     
     # 加载必要数据
     prompt_template = load_prompt_template()
     concepts_data = load_financial_concepts()
-    prediction_data = load_prediction_data(args.file)
+    raw_prediction_data = load_prediction_data(args.file)
     
     # 初始化输入处理器和百炼客户端
     processor = InputProcessor(FINANCIAL_CONCEPTS_PATH)
     client = BailianClient(API_KEY)
     
     # 处理输入数据
-    processed_data = processor.process_input(prediction_data)
+    processed_data = processor.process_input(raw_prediction_data)
     
     # 显示处理后的数据（如果需要）
     if args.show_processed:
@@ -255,8 +283,15 @@ def main():
                 print(f"  类比: {concept['analogy']}")
         print()
     
+    # 决定是否使用事实验证功能
+    use_factcheck = True
+    if args.no_factcheck:
+        use_factcheck = False
+    elif args.factcheck:
+        use_factcheck = True
+        
     # 生成金融教育内容
-    education_content = generate_financial_education(client, prediction_data, prompt_template, concepts_data)
+    education_content = generate_financial_education(client, processed_data, prompt_template, concepts_data, use_factcheck=use_factcheck)
     
     # 输出结果
     if args.output:
